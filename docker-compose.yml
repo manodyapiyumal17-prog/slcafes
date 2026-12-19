@@ -1,0 +1,12 @@
+services:
+  ceyloncafe:
+    build: .
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      SEED_DEMO_DATA: "false"
+      PG_POOL_MAX: "5"
+    restart: unless-stopped
