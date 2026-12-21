@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11100e">
+  <meta name="description" content="Discover Sri Lankan cafes, browse menus, scan table QR codes and order directly without creating a customer account.">
+  <title>CeylonCafe LK — Discover local cafes</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" data-action="explore" aria-label="CeylonCafe home">
+        <span class="brand-mark" aria-hidden="true">C</span>
+<span class="brand-name"><span class="brand-word">Ceylon<span>Cafe</span></span><small>LOCAL TASTE, ONE SCAN AWAY</small></span>
+      </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <button class="nav-link is-active" type="button" data-action="explore">Discover cafes</button>
+        <button class="nav-link" type="button" data-action="owner">For cafe owners</button>
+      </nav>
+      <div class="header-actions">
+        <button class="button button-quiet button-small" type="button" data-action="admin">Admin</button>
+        <button class="button button-outline button-small" id="owner-account-button" type="button" data-action="owner">Owner sign in</button>
+      </div>
+      <button class="mobile-menu-button" type="button" data-action="mobile-menu" aria-label="Open navigation">☰</button>
+    </div>
+    <div class="mobile-nav" id="mobile-nav">
+      <button type="button" data-action="explore">Discover cafes</button>
+      <button type="button" data-action="owner">For cafe owners</button>
+      <button type="button" data-action="admin">Platform admin</button>
+    </div>
+  </header>
+
+  <main id="main" class="page-shell">
+    <section class="view" id="explore-view" aria-labelledby="hero-title">
+      <div class="hero">
+        <div class="hero-orbit hero-orbit-one" aria-hidden="true"></div>
+        <div class="hero-orbit hero-orbit-two" aria-hidden="true"></div>
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> MADE FOR SRI LANKAN CAFES</div>
+          <h1 id="hero-title">Find your next<br><em>local favourite.</em></h1>
+          <p>Discover independent cafes, explore their menus and order straight from your table. No customer account needed.</p>
+          <div class="hero-actions">
+            <a href="#cafe-list" class="button button-primary" data-action="browse">Explore cafes <span aria-hidden="true">↘</span></a>
+            <button class="button button-ghost" type="button" data-action="owner-signup">List your cafe <span aria-hidden="true">↗</span></button>
+          </div>
+          <div class="hero-proof"><span class="avatar-stack" aria-hidden="true"><i>☕</i><i>🌿</i><i>🥐</i></span><span>Local cafes. Real menus. Easy ordering.</span></div>
+        </div>
+        <aside class="hero-card" aria-label="Platform highlights">
+          <div class="hero-card-top"><span class="tiny-label">THE CAFE TRAIL</span><span class="live-pill"><i></i> LIVE DIRECTORY</span></div>
+          <div class="hero-cup" aria-hidden="true"><span>☕</span></div>
+          <div class="hero-card-caption"><span class="tiny-label">GOOD THINGS, CLOSE BY</span><strong>Made in Ceylon.<br>Served with care.</strong></div>
+          <div class="hero-card-bottom"><span>Browse. Scan. Savour.</span><span class="arrow-round">↗</span></div>
+        </aside>
+      </div>
+
+      <section class="directory-section" id="cafe-list" aria-labelledby="directory-title">
+        <div class="section-heading">
+          <div><div class="eyebrow eyebrow-dark"><span class="eyebrow-dot"></span> THE DIRECTORY</div><h2 id="directory-title">A good cup is never far.</h2><p>Find a neighbourhood spot or follow your cravings.</p></div>
+          <div class="directory-count" id="directory-count">Loading cafes…</div>
+        </div>
+        <form class="search-bar" id="search-form" role="search">
+          <label class="search-field"><span class="search-icon" aria-hidden="true">⌕</span><span class="sr-only">Search cafes</span><input id="search-input" type="search" placeholder="Search cafes, towns or something delicious…" autocomplete="off"></label>
+          <label class="select-field"><span class="sr-only">Filter by city</span><select id="city-filter"><option value="">All locations</option></select></label>
+          <button class="button button-primary search-button" type="submit">Find a cafe <span aria-hidden="true">→</span></button>
+        </form>
+        <div class="filter-row"><div class="filter-pills" id="city-pills" aria-label="Quick location filters"></div><button class="text-button" id="clear-filters" type="button" data-action="clear-filters">Clear filters</button></div>
+        <div class="cafe-grid" id="cafe-grid" aria-live="polite"></div>
+        <div class="empty-state hidden" id="empty-state"><span class="empty-icon">⌕</span><h3>No cafes found</h3><p>Try another town or a shorter search.</p><button class="button button-outline" type="button" data-action="clear-filters">Clear filters</button></div>
+      </section>
+
+      <section class="owner-callout">
+        <div><span class="tiny-label">OWN A CAFE?</span><h2>Your next regular is one scan away.</h2><p>Set up your cafe profile, add your menu and manage QR orders in one place.</p></div>
+        <button class="button button-light" type="button" data-action="owner-signup">Create an owner account <span aria-hidden="true">↗</span></button>
+      </section>
+    </section>
+
+    <section class="view hidden" id="cafe-view" aria-live="polite"></section>
+
+    <section class="view hidden" id="owner-view" aria-labelledby="owner-page-title">
+      <div class="portal-heading"><div><div class="eyebrow eyebrow-dark"><span class="eyebrow-dot"></span> MERCHANT SPACE</div><h1 id="owner-page-title">Your cafe, in good hands.</h1><p>Manage your menu, QR tables and incoming orders from one simple portal.</p></div><button id="owner-heading-action" class="button button-outline" type="button" data-action="owner-signup">Create account</button></div>
+      <div class="owner-signin-card" id="owner-signin-card">
+        <div class="signin-art"><div class="signin-cup">☕</div><span class="tiny-label">CEYLONCAFE FOR MERCHANTS</span><strong>Bring your cafe<br>online, your way.</strong></div>
+        <div class="signin-copy"><div class="status-pill status-neutral">OWNER PORTAL</div><h2>Sign in to your shop</h2><p>Already listed? Log in to update prices, mark items sold out and keep up with orders. New here? Create your cafe listing in a few minutes.</p><div class="signin-actions"><button class="button button-primary" type="button" data-action="owner-login">Owner log in</button><button class="button button-outline" type="button" data-action="owner-signup">Sign up your cafe</button></div><small>Customers can browse, order and leave a review without signing up.</small></div>
+      </div>
+      <div class="owner-dashboard hidden" id="owner-dashboard">
+        <div class="owner-overview-head"><div><div class="status-pill" id="owner-status-pill">PENDING REVIEW</div><h2 id="owner-cafe-title">Cafe name</h2><p id="owner-cafe-subtitle">Owner name · Cafe location</p></div><div class="owner-head-actions"><button class="button button-outline button-small" type="button" data-action="owner-refresh">Refresh</button><button class="button button-quiet button-small" type="button" data-action="owner-logout">Log out</button></div></div>
+        <div id="owner-status-banner" class="approval-banner"></div>
+        <div class="stat-grid" id="owner-stats"></div>
+        <div class="portal-layout">
+          <aside class="portal-sidebar" aria-label="Cafe management">
+            <button class="portal-tab is-active" type="button" data-owner-tab="orders"><span>▣</span> Orders <b id="nav-order-count">0</b></button>
+            <button class="portal-tab" type="button" data-owner-tab="menu"><span>☷</span> Menu</button>
+            <button class="portal-tab" type="button" data-owner-tab="tables"><span>▦</span> Tables & QR</button>
+            <button class="portal-tab" type="button" data-owner-tab="settings"><span>⚙</span> Cafe profile</button>
+            <button class="portal-tab" type="button" data-owner-tab="reviews"><span>☆</span> Reviews</button>
+            <button class="portal-tab" type="button" data-owner-tab="customers"><span>♙</span> Customers</button>
+            <div class="portal-tip"><span>TIP FOR TODAY</span><p>Keep your menu and item availability up to date so guests always know what’s fresh.</p></div>
+          </aside>
+          <div class="portal-workspace" id="owner-workspace"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view hidden" id="admin-view" aria-labelledby="admin-page-title">
+      <div class="portal-heading"><div><div class="eyebrow eyebrow-dark"><span class="eyebrow-dot"></span> PLATFORM OPERATIONS</div><h1 id="admin-page-title">Cafe approvals.</h1><p>Review new listings before they appear in the public directory.</p></div></div>
+      <div class="admin-login-card" id="admin-login-card">
+        <div class="admin-lock">⌑</div><span class="tiny-label">RESTRICTED ACCESS</span><h2>Platform administrator</h2><p>Sign in with the admin email and password configured in your hosting environment.</p>
+        <form id="admin-login-form" class="form-stack">
+          <label>Email<input name="email" type="email" autocomplete="username" required placeholder="admin@example.lk"></label>
+          <label>Password<input name="password" type="password" autocomplete="current-password" required placeholder="Your secure admin password"></label>
+          <button class="button button-primary button-wide" type="submit">Sign in to admin</button>
+        </form>
+      </div>
+      <div class="admin-console hidden" id="admin-console">
+        <div class="admin-console-head"><div><div class="status-pill status-approved">PLATFORM ADMIN</div><h2>Listing review queue</h2><p>Approve a cafe to publish it. Rejected and suspended listings stay hidden.</p></div><button class="button button-quiet button-small" type="button" data-action="admin-logout">Log out</button></div>
+        <div class="stat-grid" id="admin-stats"></div>
+        <div class="admin-list" id="admin-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner"><a class="brand brand-footer" href="/" data-action="explore"><span class="brand-mark">C</span><span class="brand-name"><span class="brand-word">Ceylon<span>Cafe</span></span><small>LOCAL TASTE, ONE SCAN AWAY</small></span></a><span>Built for Sri Lankan cafes · Orders are paid directly at the cafe.</span><div><button type="button" data-action="owner">Owner portal</button><button type="button" data-action="admin">Platform admin</button></div></div>
+    <div class="footer-note">Sample cafe listings are for demonstration. Always confirm menu prices and availability with the cafe.</div>
+  </footer>
+
+  <div class="floating-cart hidden" id="floating-cart"><div class="floating-cart-info"><span class="cart-count" id="cart-count">0</span><div><strong>Your order</strong><small id="cart-total">Rs. 0</small></div></div><button class="button button-primary" type="button" data-action="checkout">View cart <span aria-hidden="true">→</span></button></div>
+
+  <div class="modal-backdrop hidden" id="auth-modal" role="presentation" data-action="close-modal">
+    <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <button class="modal-close" type="button" data-action="close-modal" aria-label="Close">×</button>
+      <div class="modal-kicker"><span class="brand-mark brand-mark-small">C</span><span>CEYLONCAFE MERCHANT</span></div>
+      <h2 id="auth-title">Welcome back.</h2><p class="modal-intro" id="auth-intro">Sign in to manage your cafe listing.</p>
+      <div class="auth-tabs"><button class="auth-tab is-active" type="button" data-auth-tab="login">Log in</button><button class="auth-tab" type="button" data-auth-tab="signup">Sign up a cafe</button></div>
+      <form id="owner-login-form" class="form-stack">
+        <label>Email or owner phone<input name="identifier" autocomplete="username" required placeholder="you@cafe.lk or 0771234567"></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required minlength="10" placeholder="At least 10 characters"></label>
+        <button class="button button-primary button-wide" type="submit">Log in to owner portal <span>→</span></button>
+        <small class="form-footnote">Customer ordering never requires an account.</small>
+      </form>
+      <form id="owner-signup-form" class="form-stack hidden">
+        <div class="form-grid">
+          <label>Your name<input name="ownerName" autocomplete="name" required minlength="2" maxlength="80" placeholder="e.g. Chamika Perera"></label>
+          <label>Cafe name<input name="cafeName" required minlength="2" maxlength="100" placeholder="e.g. Negombo Bean House"></label>
+          <label>City / town<input name="city" required minlength="2" maxlength="80" placeholder="e.g. Negombo"></label>
+          <label>Cafe phone<input name="cafePhone" type="tel" maxlength="30" placeholder="031 222 3344"></label>
+          <label class="form-full">Cafe address<input name="address" required minlength="5" maxlength="180" placeholder="Street, town"></label>
+          <label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@cafe.lk"></label>
+          <label>Owner mobile<input name="ownerPhone" type="tel" autocomplete="tel" required minlength="7" maxlength="24" placeholder="077 123 4567"></label>
+          <label class="form-full">Password<input name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="128" placeholder="Use at least 10 characters"></label>
+          <label class="form-full">About your cafe<textarea name="description" required minlength="10" maxlength="700" rows="3" placeholder="What makes your cafe special?"></textarea></label>
+          <label class="form-full">Cover photo URL <span class="field-optional">optional · HTTPS image link</span><input name="coverUrl" type="url" placeholder="https://…"></label>
+        </div>
+        <div class="approval-note"><strong>What happens next?</strong><span>Your cafe starts as <b>Pending approval</b>. You can set up your menu and QR tables right away; guests will see the listing after admin approval.</span></div>
+        <button class="button button-primary button-wide" type="submit">Create owner account <span>→</span></button>
+      </form>
+    </section>
+  </div>
+
+  <div class="modal-backdrop hidden" id="checkout-modal" role="presentation" data-action="close-modal">
+    <section class="modal checkout-modal" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
+      <button class="modal-close" type="button" data-action="close-modal" aria-label="Close">×</button>
+      <div class="modal-kicker"><span class="eyebrow-dot"></span> YOUR TABLE ORDER</div><h2 id="checkout-title">Ready when you are.</h2><p class="modal-intro" id="checkout-cafe-label">Cafe name · Table</p>
+      <div class="checkout-items" id="checkout-items"></div>
+      <form id="checkout-form" class="form-stack">
+        <div class="form-grid">
+          <label>Your name <span class="field-optional">optional</span><input id="checkout-name" name="customerName" maxlength="80" placeholder="Name for the order"></label>
+          <label>Phone <span class="field-optional">optional</span><input id="checkout-phone" name="customerPhone" type="tel" maxlength="24" placeholder="077 123 4567"></label>
+          <label class="form-full">Notes for the cafe<textarea id="checkout-notes" name="notes" maxlength="400" rows="2" placeholder="Less sugar, no onions…"></textarea></label>
+        </div>
+        <div class="checkout-summary" id="checkout-summary"></div>
+        <div class="checkout-actions"><button class="button button-primary" type="submit" name="channel" value="web">Place order</button><button class="button button-outline" type="submit" name="channel" value="whatsapp">Order via WhatsApp</button></div>
+        <small class="form-footnote">No online payment is collected. Pay the cafe directly when you receive your order.</small>
+      </form>
+    </section>
+  </div>
+
+  <div class="modal-backdrop hidden" id="receipt-modal" role="presentation" data-action="close-modal">
+    <section class="modal receipt-modal" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
+      <button class="modal-close" type="button" data-action="close-modal" aria-label="Close">×</button>
+      <div class="receipt-check">✓</div><div class="eyebrow eyebrow-dark"><span class="eyebrow-dot"></span> ORDER RECEIVED</div><h2 id="receipt-title">Thank you!</h2><p class="modal-intro" id="receipt-detail"></p>
+      <div class="receipt-number" id="receipt-number"></div>
+      <a id="receipt-whatsapp" class="button button-primary button-wide hidden" target="_blank" rel="noopener noreferrer">Continue in WhatsApp ↗</a>
+      <button class="button button-outline button-wide" type="button" data-action="close-modal">Back to the menu</button>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"><span class="toast-mark">✓</span><span id="toast-message">Done</span></div>
+</body>
+</html>
