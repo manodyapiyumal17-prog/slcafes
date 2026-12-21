@@ -13,7 +13,9 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const COOKIE_NAME = 'cc_session';
-const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const OWNER_SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const DUMMY_LOGIN_SALT = Buffer.alloc(16, 0x5a);
 const scryptAsync = promisify(crypto.scrypt);
 const publicDirectory = path.join(__dirname, 'public');
 
@@ -39,9 +41,14 @@ app.use(helmet({
   crossOriginResourcePolicy: false
 }));
 app.use(express.json({ limit: '256kb', strict: true }));
+app.use((req, res, next) => {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) req.body = {};
+  next();
+});
 
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many attempts. Please wait a little and try again.' } });
 const publicActionLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many requests. Please try again later.' } });
+const qrLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many QR code requests. Please try again later.' } });
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -82,7 +89,7 @@ app.use('/api', asyncRoute(async (req, res, next) => {
 }));
 
 function text(value, max = 200) {
-  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+  return typeof value === 'string' ? value.replace(/\u0000/g, '').trim().slice(0, max) : '';
 }
 
 function normalizeEmail(value) {
@@ -155,13 +162,13 @@ function tokenDigest(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-function setSessionCookie(res, token) {
+function setSessionCookie(res, token, ttlMs) {
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
     secure: NODE_ENV === 'production',
     sameSite: 'lax',
     path: '/',
-    maxAge: SESSION_TTL_MS
+    maxAge: ttlMs
   });
 }
 
@@ -176,9 +183,14 @@ function clearSessionCookie(res) {
 
 async function createSession(role, userId, res) {
   const token = crypto.randomBytes(32).toString('hex');
+  const ttlMs = role === 'admin' ? ADMIN_SESSION_TTL_MS : OWNER_SESSION_TTL_MS;
   await pool.query('INSERT INTO auth_sessions (token_hash, role, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)',
-    [tokenDigest(token), role, userId || null, isoNow(), Date.now() + SESSION_TTL_MS]);
-  setSessionCookie(res, token);
+    [tokenDigest(token), role, userId || null, isoNow(), Date.now() + ttlMs]);
+  setSessionCookie(res, token, ttlMs);
+}
+
+function purgeExpiredSessions() {
+  return pool.query('DELETE FROM auth_sessions WHERE expires_at <= $1', [Date.now()]);
 }
 
 async function loadSession(req) {
@@ -307,12 +319,21 @@ async function getReviews(cafeId) {
   }));
 }
 
+async function getReviewStats(cafeId) {
+  const result = await pool.query(`SELECT COALESCE(AVG(rating), 0)::numeric AS rating, COUNT(*) AS review_count
+    FROM reviews WHERE cafe_id = $1`, [cafeId]);
+  return result.rows[0] || { rating: 0, review_count: 0 };
+}
+
 async function getOrders(cafeId) {
   const result = await pool.query(`SELECT o.id, o.order_number, o.table_code, o.customer_name, o.customer_phone,
       o.notes, o.subtotal, o.service_charge_pct, o.service_charge, o.total, o.channel, o.status, o.created_at,
       oi.id AS order_item_id, oi.item_name, oi.unit_price, oi.quantity
-    FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
-    WHERE o.cafe_id = $1 ORDER BY o.created_at DESC, oi.id ASC LIMIT 1000`, [cafeId]);
+    FROM (
+      SELECT * FROM orders WHERE cafe_id = $1 ORDER BY created_at DESC, id DESC LIMIT 200
+    ) o
+    LEFT JOIN order_items oi ON oi.order_id = o.id
+    ORDER BY o.created_at DESC, o.id DESC, oi.id ASC`, [cafeId]);
   const orders = new Map();
   for (const row of result.rows) {
     if (!orders.has(row.id)) {
@@ -383,7 +404,7 @@ async function createCafeSlug(name) {
   const base = slugify(name);
   let slug;
   do {
-    slug = `${base}-${crypto.randomBytes(3).toString('hex')}`;
+    slug = `${base}-${crypto.randomBytes(4).toString('hex')}`;
   } while ((await pool.query('SELECT 1 FROM cafes WHERE id = $1', [slug])).rowCount);
   return slug;
 }
@@ -397,35 +418,28 @@ app.get('/healthz', asyncRoute(async (req, res) => {
 app.get('/api/cafes', asyncRoute(async (req, res) => {
   const q = text(req.query.q, 100).toLowerCase();
   const city = text(req.query.city, 80);
-  const result = await pool.query(`SELECT c.*, r.rating AS guest_rating
-    FROM cafes c LEFT JOIN reviews r ON r.cafe_id = c.id
+  const result = await pool.query(`SELECT c.*, COALESCE(r.rating, 0) AS guest_rating,
+      COALESCE(r.review_count, 0) AS review_count
+    FROM cafes c
+    LEFT JOIN (
+      SELECT cafe_id, AVG(rating)::numeric AS rating, COUNT(*) AS review_count
+      FROM reviews GROUP BY cafe_id
+    ) r ON r.cafe_id = c.id
     WHERE c.status = 'approved'
       AND ($1 = '' OR lower(c.city) = lower($1))
-      AND ($2 = '' OR lower(c.name || ' ' || c.city || ' ' || c.address || ' ' || c.description) LIKE $3)
-    ORDER BY c.is_demo DESC, c.name ASC`, [city, q, `%${q}%`]);
-  const aggregated = new Map();
-  for (const row of result.rows) {
-    if (!aggregated.has(row.id)) aggregated.set(row.id, { cafe: row, ratingTotal: 0, reviewCount: 0 });
-    if (row.guest_rating !== null && row.guest_rating !== undefined) {
-      const record = aggregated.get(row.id);
-      record.ratingTotal += Number(row.guest_rating);
-      record.reviewCount += 1;
-    }
-  }
-  const cafes = [...aggregated.values()].map(record => publicCafeSummary(
-    record.cafe,
-    record.reviewCount ? record.ratingTotal / record.reviewCount : 0,
-    record.reviewCount
-  ));
+      AND ($2 = '' OR POSITION($2 IN lower(c.name || ' ' || c.city || ' ' || c.address || ' ' || c.description)) > 0)
+    ORDER BY c.is_demo DESC, c.name ASC`, [city, q]);
+  const cafes = result.rows.map(row => publicCafeSummary(row, row.guest_rating, row.review_count));
   res.json({ cafes });
 }));
 
 app.get('/api/cafes/:id', asyncRoute(async (req, res) => {
   const cafe = await getPublicCafeById(text(req.params.id, 100));
   if (!cafe) return res.status(404).json({ error: 'Cafe not found or not yet approved.' });
-  const [menu, tables, reviews] = await Promise.all([getMenu(cafe.id), getTables(cafe.id), getReviews(cafe.id)]);
-  const rating = reviews.length ? reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length : 0;
-  res.json({ cafe: publicCafeSummary(cafe, rating, reviews.length), menu, tables, reviews });
+  const [menu, tables, reviews, reviewStats] = await Promise.all([
+    getMenu(cafe.id), getTables(cafe.id), getReviews(cafe.id), getReviewStats(cafe.id)
+  ]);
+  res.json({ cafe: publicCafeSummary(cafe, reviewStats.rating, reviewStats.review_count), menu, tables, reviews });
 }));
 
 app.post('/api/cafes/:id/orders', publicActionLimiter, asyncRoute(async (req, res) => {
@@ -451,22 +465,23 @@ app.post('/api/cafes/:id/orders', publicActionLimiter, asyncRoute(async (req, re
   const channel = req.body.channel === 'whatsapp' ? 'whatsapp' : 'web';
 
   const id = crypto.randomUUID();
-  const orderNumber = `CC-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const orderNumber = `CC-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   const createdAt = isoNow();
 
   const order = await transaction(async client => {
-    const cafeResult = await client.query("SELECT * FROM cafes WHERE id = $1 AND status = 'approved'", [cafeId]);
+    const cafeResult = await client.query("SELECT * FROM cafes WHERE id = $1 AND status = 'approved' FOR SHARE", [cafeId]);
     const cafe = cafeResult.rows[0];
     if (!cafe) throw new HttpError(404, 'Cafe not found or not available.');
     if (!cafe.is_open) throw new HttpError(409, 'This cafe is currently marked as closed.');
     if (tableCode) {
-      const tableResult = await client.query('SELECT 1 FROM cafe_tables WHERE cafe_id = $1 AND code = $2', [cafeId, tableCode]);
+      const tableResult = await client.query('SELECT 1 FROM cafe_tables WHERE cafe_id = $1 AND code = $2 FOR KEY SHARE', [cafeId, tableCode]);
       if (!tableResult.rowCount) throw new HttpError(400, 'Please choose a valid table for this cafe.');
     }
 
     const orderLines = [];
-    for (const [menuItemId, quantity] of quantities) {
-      const itemResult = await client.query('SELECT id, name, price, in_stock FROM menu_items WHERE id = $1 AND cafe_id = $2', [menuItemId, cafeId]);
+    const orderedItems = [...quantities.entries()].sort(([left], [right]) => left.localeCompare(right));
+    for (const [menuItemId, quantity] of orderedItems) {
+      const itemResult = await client.query('SELECT id, name, price, in_stock FROM menu_items WHERE id = $1 AND cafe_id = $2 FOR SHARE', [menuItemId, cafeId]);
       const item = itemResult.rows[0];
       if (!item) throw new HttpError(400, 'One of the selected menu items is no longer available.');
       if (!item.in_stock) throw new HttpError(409, `${item.name} is currently sold out.`);
@@ -567,12 +582,14 @@ app.post('/api/auth/signup', authLimiter, asyncRoute(async (req, res) => {
 app.post('/api/auth/login', authLimiter, asyncRoute(async (req, res) => {
   const identifier = text(req.body.identifier, 254);
   const password = typeof req.body.password === 'string' ? req.body.password : '';
-  if (!identifier || !password) return res.status(400).json({ error: 'Enter your email or phone and password.' });
+  if (!identifier || !password || password.length > 128) return res.status(400).json({ error: 'Enter your email or phone and a password of up to 128 characters.' });
   const userResult = identifier.includes('@')
     ? await pool.query('SELECT * FROM users WHERE email = $1', [normalizeEmail(identifier)])
     : await pool.query("SELECT * FROM users WHERE phone = $1 AND phone <> ''", [normalizePhone(identifier)]);
   const user = userResult.rows[0];
-  const matches = user ? await verifyPassword(password, user.password_hash) : false;
+  let matches = false;
+  if (user) matches = await verifyPassword(password, user.password_hash);
+  else await scryptAsync(password, DUMMY_LOGIN_SALT, 64);
   if (!user || !matches) return res.status(401).json({ error: 'The email/phone or password is incorrect.' });
   await createSession('owner', user.id, res);
   const cafeResult = await pool.query('SELECT * FROM cafes WHERE owner_id = $1', [user.id]);
@@ -638,7 +655,10 @@ app.patch('/api/owner/cafe', requireOwner, asyncRoute(async (req, res) => {
     if (!Number.isFinite(pct) || pct < 0 || pct > 35) return res.status(400).json({ error: 'Service charge must be between 0 and 35 percent.' });
     fields.service_charge_pct = Math.round(pct * 10) / 10;
   }
-  if (body.isOpen !== undefined) fields.is_open = Boolean(body.isOpen);
+  if (body.isOpen !== undefined) {
+    if (typeof body.isOpen !== 'boolean') return res.status(400).json({ error: 'Open status must be true or false.' });
+    fields.is_open = body.isOpen;
+  }
   if (!Object.keys(fields).length) return res.status(400).json({ error: 'No cafe settings were provided.' });
   fields.updated_at = isoNow();
   const names = Object.keys(fields);
@@ -648,6 +668,19 @@ app.patch('/api/owner/cafe', requireOwner, asyncRoute(async (req, res) => {
   await pool.query(`UPDATE cafes SET ${assignments} WHERE id = $${names.length + 1} AND owner_id = $${names.length + 2}`, values);
   const cafeResult = await pool.query('SELECT * FROM cafes WHERE id = $1', [req.owner.cafe.id]);
   res.json({ cafe: ownerCafeSummary(cafeResult.rows[0]) });
+}));
+
+app.post('/api/owner/cafe/review-request', requireOwner, asyncRoute(async (req, res) => {
+  if (req.owner.cafe.status !== 'rejected') {
+    return res.status(409).json({ error: 'Only a rejected listing can be submitted for another review.' });
+  }
+  const result = await pool.query(`UPDATE cafes
+    SET status = 'pending', review_note = '', reviewed_at = NULL, updated_at = $1
+    WHERE id = $2 AND owner_id = $3 AND status = 'rejected'`,
+  [isoNow(), req.owner.cafe.id, req.owner.session.userId]);
+  if (!result.rowCount) return res.status(409).json({ error: 'The listing status changed. Refresh the owner portal and try again.' });
+  const cafeResult = await pool.query('SELECT * FROM cafes WHERE id = $1', [req.owner.cafe.id]);
+  res.json({ cafe: ownerCafeSummary(cafeResult.rows[0]), message: 'Your cafe has been returned to the admin review queue.' });
 }));
 
 app.post('/api/owner/menu', requireOwner, asyncRoute(async (req, res) => {
@@ -745,8 +778,10 @@ app.post('/api/admin/login', authLimiter, asyncRoute(async (req, res) => {
   const password = typeof req.body.password === 'string' ? req.body.password : '';
   const expectedEmail = normalizeEmail(process.env.ADMIN_EMAIL);
   const expectedPassword = process.env.ADMIN_PASSWORD || '';
-  if (!expectedEmail || !expectedPassword) return res.status(503).json({ error: 'Admin credentials are not configured on this server.' });
-  if (!safeEqualString(email, expectedEmail) || !safeEqualString(password, expectedPassword)) {
+  if (!expectedEmail || expectedPassword.length < 16 || expectedPassword.length > 256) {
+    return res.status(503).json({ error: 'Admin credentials are not configured on this server.' });
+  }
+  if (password.length > 256 || !safeEqualString(email, expectedEmail) || !safeEqualString(password, expectedPassword)) {
     return res.status(401).json({ error: 'Administrator email or password is incorrect.' });
   }
   await createSession('admin', null, res);
@@ -817,14 +852,14 @@ app.patch('/api/admin/cafes/:id/status', requireAdmin, asyncRoute(async (req, re
   res.json({ ok: true });
 }));
 
-app.get('/api/qr.svg', asyncRoute(async (req, res) => {
+app.get('/api/qr.svg', qrLimiter, asyncRoute(async (req, res) => {
   const value = text(req.query.text, 800);
   if (!value || !/^https?:\/\//i.test(value)) return res.status(400).type('text/plain').send('Provide a valid HTTP(S) URL.');
   const svg = await QRCode.toString(value, { type: 'svg', errorCorrectionLevel: 'M', margin: 1, width: 240, color: { dark: '#111827', light: '#ffffff' } });
   res.type('image/svg+xml').set('Cache-Control', 'private, max-age=3600').send(svg);
 }));
 
-app.use(express.static(publicDirectory, { index: false, maxAge: NODE_ENV === 'production' ? '1h' : 0 }));
+app.use(express.static(publicDirectory, { index: false, maxAge: NODE_ENV === 'production' ? '5m' : 0 }));
 app.get('/', (req, res) => res.sendFile(path.join(publicDirectory, 'index.html')));
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'API route not found.' });
@@ -842,22 +877,35 @@ app.use((err, req, res, next) => {
 if (NODE_ENV === 'production') {
   const adminEmail = normalizeEmail(process.env.ADMIN_EMAIL);
   const adminPassword = process.env.ADMIN_PASSWORD || '';
-  if (!adminEmail || adminPassword.length < 16) {
-    console.error('Production requires ADMIN_EMAIL and an ADMIN_PASSWORD of at least 16 characters.');
+  const validAdminEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail);
+  if (!validAdminEmail || adminPassword.length < 16 || adminPassword.length > 256) {
+    console.error('Production requires a valid ADMIN_EMAIL and an ADMIN_PASSWORD between 16 and 256 characters.');
     process.exit(1);
   }
 }
 
 if (require.main === module) {
-  databaseReady.then(() => {
+  databaseReady.then(async () => {
+    await purgeExpiredSessions().catch(error => console.error('Expired-session cleanup failed:', error.message));
+    const sessionCleanupTimer = setInterval(() => {
+      purgeExpiredSessions().catch(error => console.error('Expired-session cleanup failed:', error.message));
+    }, 12 * 60 * 60 * 1000);
+    sessionCleanupTimer.unref();
+
     const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`CeylonCafe LK (PostgreSQL) listening on 0.0.0.0:${PORT} (${NODE_ENV})`);
       console.log('Database connection established.');
     });
-    const shutdown = () => server.close(async () => {
-      await pool.end().catch(() => {});
-      process.exit(0);
-    });
+    let shuttingDown = false;
+    const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      clearInterval(sessionCleanupTimer);
+      server.close(async () => {
+        await pool.end().catch(() => {});
+        process.exit(0);
+      });
+    };
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);
   }).catch(error => {

@@ -11,20 +11,24 @@ The uploaded one-file HTML prototype is kept as `original-prototype.html` for re
 - Server-side prices and availability checks; each order and its item snapshots are inserted together in a PostgreSQL transaction.
 - Owner registration/login with scrypt password hashes and HTTP-only sessions.
 - Owner endpoints scoped to the cafe owned by the signed-in account.
-- New owner listings are `pending` and private until approved in the administrator dashboard.
+- New owner listings are `pending` and private until approved in the administrator dashboard; rejected owners can explicitly resubmit for review.
 - Menu, stock, cafe profile, orders, table/QR links, review moderation and customer CSV export.
-- Versioned PostgreSQL schema migration runs automatically on application startup.
+- Versioned PostgreSQL migrations run automatically under a database advisory lock, so simultaneous service starts do not race schema changes.
+- PostgreSQL uses exact one-decimal service-charge percentages rather than binary floating-point values.
+- App tables have RLS enabled and Supabase Data API grants revoked for `anon`, `authenticated` and `service_role`; the website's public routes are served by Express.
 - No local database file is required; Render can use its ephemeral filesystem because user data lives in Supabase Postgres.
 
 ## Before you deploy
 
-1. Create a Supabase project. For Sri Lanka, choose the Singapore / Southeast Asia region if it is available. Region choice is fixed for a project.
-2. In Supabase, open **Connect → Session Pooler** and copy its PostgreSQL URI. Use the session-pooler URI for Render's IPv4 network; the default direct database endpoint is not the right choice for an IPv4-only connection.
+1. Create a Supabase project. For Sri Lanka, choose the Singapore / Southeast Asia region if it is available. Region choice is fixed for a project. The included Render Blueprint also targets Singapore to keep the app near the database.
+2. In Supabase, open **Connect → Session Pooler** and copy its PostgreSQL URI on port `5432`. Use the session-pooler URI for Render's IPv4 network; do not use the Transaction Pooler on port `6543` or the direct endpoint for an IPv4-only connection.
 3. Keep the database password private. If the password contains URI-reserved characters, percent-encode them in the connection string.
 4. In Render, add the full URI as a **secret environment variable** named `DATABASE_URL`. Do not commit it into GitHub or send it in chat.
-5. Add `ADMIN_EMAIL` and `ADMIN_PASSWORD` to Render Environment. Use a unique admin password of at least 16 characters.
+5. Add `ADMIN_EMAIL` and `ADMIN_PASSWORD` to Render Environment. Use a unique admin password between 16 and 256 characters.
 
-The service reads `DATABASE_URL` and applies `database/migrations/001_initial.sql` on startup. There is no need to paste the SQL into Supabase SQL Editor manually.
+The service reads `DATABASE_URL` and applies every unapplied migration from `database/migrations/` at startup. A PostgreSQL advisory lock serializes migrations across instances. There is no need to paste the SQL into Supabase SQL Editor manually.
+
+This app does not call Supabase's REST/Data API. Migration `003_lock_down_supabase_data_api.sql` enables RLS and revokes Data API privileges on the app tables; it also removes automatic table/sequence grants to API roles for future objects created in `public` by this database role. Use a dedicated Supabase project for this app, or review those default-privilege changes if another service in the same project depends on public Data API access. You can additionally disable the Data API in Supabase if nothing else uses it.
 
 ## Deploy from GitHub to Render
 
@@ -32,11 +36,23 @@ The service reads `DATABASE_URL` and applies `database/migrations/001_initial.sq
 2. In Render, create a **Blueprint** from the repository, or create a Web Service using the same commands below.
 3. The included `render.yaml` asks Render for a free web service and creates environment-variable prompts for `DATABASE_URL`, `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 4. Set those three values directly in the Render dashboard. Do not put passwords in `render.yaml`.
-5. Deploy. Render runs `npm ci`, then `npm start`; the Node service connects to Supabase and applies schema migrations.
+5. Deploy. Render runs `npm ci --omit=dev`, then `npm start`; the Node service connects to Supabase and applies schema migrations.
 6. Open the service's `onrender.com` URL. Check `/healthz` for `{ "ok": true, "database": "postgresql" }`.
 7. Test owner signup, admin approval, customer checkout, orders in the owner portal and a QR link.
 
 If the Blueprint UI does not prompt for a `sync: false` variable, set it in **Render → your service → Environment** before deploying. `DATABASE_URL` must be the Supabase Session Pooler URI with its actual password, configured only in Render's private environment settings.
+
+## Docker deployment
+
+The Docker image runs as the unprivileged `node` user and excludes `.env`, SQLite files, and development dependencies from the image. With Docker Compose available:
+
+```bash
+cp .env.example .env
+# Edit .env with DATABASE_URL, ADMIN_EMAIL and ADMIN_PASSWORD.
+docker compose up --build
+```
+
+The container listens on port `3000`; its health check uses `/healthz` and requires PostgreSQL to be reachable.
 
 ## Local setup
 
@@ -67,11 +83,11 @@ Tests use an embedded PostgreSQL-compatible test database (`PGlite`); they do no
 | `NODE_ENV` | Set to `production` on Render. Enables secure session cookies and production checks. |
 | `PORT` | HTTP port from Render or local development (defaults to `3000`). |
 | `ADMIN_EMAIL` | Platform administrator email. Server-side secret/config only. |
-| `ADMIN_PASSWORD` | Platform administrator password; production requires at least 16 characters. |
-| `PG_POOL_MAX` | Maximum PostgreSQL client connections (defaults to `5`). |
+| `ADMIN_PASSWORD` | Platform administrator password; production requires 16–256 characters. Admin sessions expire after 12 hours; owner sessions after 14 days. |
+| `PG_POOL_MAX` | PostgreSQL client connections per app instance (integer 1–10; defaults to `5`). |
 | `SEED_DEMO_DATA` | Set `false` on production. In development, sample cafes are enabled by default. |
 
-`DATABASE_URL` is parsed server-side and `sslmode=require` is added for remote database endpoints if it is missing. Localhost connections may be unencrypted for local development only. Never expose this variable to frontend JavaScript.
+For remote hosts, the app forces TLS using `sslmode=require` and explicitly preserves node-postgres/libpq-compatible semantics; `sslmode=disable` cannot turn remote TLS off. `require` encrypts traffic but does not verify the server certificate. For certificate-chain and hostname verification, use `sslmode=verify-full`; add `sslrootcert=/path/to/your-ca.pem` to the URI if your environment needs a specific Supabase CA file. `sslmode=verify-ca` is also preserved, but node-postgres requires `sslrootcert` for it and it verifies the CA chain without checking the hostname; prefer `verify-full`. Localhost connections may be unencrypted for local development only. Never expose this variable to frontend JavaScript.
 
 ## Free-tier caveats
 
@@ -82,13 +98,15 @@ Tests use an embedded PostgreSQL-compatible test database (`PGlite`); they do no
 
 ## Database schema
 
-`database/migrations/001_initial.sql` creates:
+The versioned files in `database/migrations/` create and evolve the schema (including exact numeric service-charge percentages):
 
 - `users`, `cafes`, `menu_items`, `cafe_tables`
 - `orders`, `order_items`, `reviews`
 - `auth_sessions`, `schema_migrations`
 
-Cafe/user isolation is enforced by the server's authenticated owner scope and cafe-specific SQL predicates. Customer names and optional phone numbers entered at checkout are stored with the cafe order so staff can fulfill it.
+Cafe/user isolation is enforced by the server's authenticated owner scope and cafe-specific SQL predicates. The Node service connects directly to PostgreSQL as the database owner; public customers use only the Express API. Migration `003` enables RLS (with no Supabase Data API policies) and revokes `anon`, `authenticated`, and `service_role` table grants. Customer names and optional phone numbers entered at checkout are stored with the cafe order so staff can fulfill it.
+
+Before collecting real orders, publish a privacy notice that explains this sharing with the cafe, decide how long order/contact data should be retained, and configure secure backups and restore procedures. The project does not automatically delete historical orders or customer contacts.
 
 ## API overview
 

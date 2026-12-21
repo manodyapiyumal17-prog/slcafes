@@ -2,8 +2,9 @@ services:
   - type: web
     name: ceyloncafe-lk
     runtime: node
+    region: singapore
     plan: free
-    buildCommand: npm ci
+    buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:

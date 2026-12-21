@@ -2,19 +2,50 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Pool: PgPool } = require('pg');
 
-function addRequiredSslMode(rawUrl) {
+const MIGRATION_LOCK_KEY = 1296127051;
+const MIGRATION_LOCK_SCOPE = 1;
+
+function normalizeDatabaseUrl(rawUrl) {
   let parsed;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error('DATABASE_URL must be a valid PostgreSQL URL. Copy the Session Pooler URI from Supabase and replace its password placeholder.');
+    throw new Error('DATABASE_URL must be a valid PostgreSQL URL. Copy the Supabase Session Pooler URI and replace its password placeholder.');
   }
   if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !parsed.hostname) {
-    throw new Error('DATABASE_URL must use the postgres:// or postgresql:// scheme and include a database host.');
+    throw new Error('DATABASE_URL must use postgres:// or postgresql:// and include a database host.');
   }
-  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
-  if (!isLocal && !parsed.searchParams.has('sslmode')) parsed.searchParams.set('sslmode', 'require');
+
+  const effectiveHost = (parsed.searchParams.get('host') || parsed.hostname).trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(effectiveHost);
+  const requestedPort = parsed.searchParams.get('port') || parsed.port;
+  if (!isLocal && requestedPort === '6543') {
+    throw new Error('The Supabase Transaction Pooler (port 6543) is not supported. Use the Session Pooler URI on port 5432.');
+  }
+  if (!isLocal) {
+    // Supabase documents sslmode=require as encrypted transport without certificate
+    // verification. pg-connection-string v2 changed the default interpretation of
+    // "require" to stricter certificate verification. Keep the documented Supabase
+    // behavior explicit, while refusing plaintext connections. verify-full preserves
+    // Node's certificate/hostname checks; verify-ca requires sslrootcert and checks the
+    // CA chain without validating the hostname.
+    const requestedMode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
+    const strictMode = requestedMode === 'verify-full' || requestedMode === 'verify-ca';
+    parsed.searchParams.set('sslmode', strictMode ? requestedMode : 'require');
+    parsed.searchParams.set('uselibpqcompat', 'true');
+  }
   return parsed.toString();
+}
+
+function getPoolMax() {
+  const raw = process.env.PG_POOL_MAX;
+  if (raw === undefined || raw === '') return 5;
+  if (!/^\d+$/.test(raw)) throw new Error('PG_POOL_MAX must be a whole number between 1 and 10.');
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > 10) {
+    throw new Error('PG_POOL_MAX must be a whole number between 1 and 10.');
+  }
+  return value;
 }
 
 function createPool() {
@@ -36,12 +67,13 @@ function createPool() {
   if (!rawUrl) {
     throw new Error('DATABASE_URL is required. Set it to your Supabase PostgreSQL Session Pooler connection string (keep it private).');
   }
-  const connectionString = addRequiredSslMode(rawUrl);
+  const connectionString = normalizeDatabaseUrl(rawUrl);
   const pool = new PgPool({
     connectionString,
-    max: Math.max(1, Math.min(10, Number(process.env.PG_POOL_MAX || 5))),
+    max: getPoolMax(),
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
+    statement_timeout: 30000,
     application_name: 'ceyloncafe-lk'
   });
   pool.on('error', error => {
@@ -54,37 +86,166 @@ function createPool() {
 const { pool, testDb } = createPool();
 const migrationDirectory = path.join(__dirname, 'database', 'migrations');
 
-async function runMigrations() {
-  await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )`);
+function splitSqlStatements(sql) {
+  const statements = [];
+  let current = '';
+  let state = 'normal';
+  let blockDepth = 0;
+  let dollarDelimiter = '';
 
-  const files = fs.readdirSync(migrationDirectory)
-    .filter(file => /^\d+_[a-z0-9_-]+\.sql$/i.test(file))
-    .sort();
+  for (let index = 0; index < sql.length; index += 1) {
+    const character = sql[index];
+    const next = sql[index + 1];
 
-  for (const file of files) {
-    const version = Number(file.split('_', 1)[0]);
-    const existing = await pool.query('SELECT version FROM schema_migrations WHERE version = $1', [version]);
-    if (existing.rowCount) continue;
-
-    const migrationSql = fs.readFileSync(path.join(migrationDirectory, file), 'utf8');
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const statements = migrationSql.split(';').map(statement => statement.trim()).filter(Boolean);
-      for (const statement of statements) await client.query(statement);
-      await client.query('INSERT INTO schema_migrations (version, name) VALUES ($1, $2)', [version, file]);
-      await client.query('COMMIT');
-      console.log(`Applied PostgreSQL migration ${file}`);
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw new Error(`Database migration ${file} failed: ${error.message}`);
-    } finally {
-      client.release();
+    if (state === 'single' || state === 'escapeSingle') {
+      current += character;
+      if (state === 'escapeSingle' && character === '\\' && next !== undefined) {
+        current += next;
+        index += 1;
+      } else if (character === "'" && next === "'") {
+        current += next;
+        index += 1;
+      } else if (character === "'") {
+        state = 'normal';
+      }
+      continue;
     }
+    if (state === 'double') {
+      current += character;
+      if (character === '"' && next === '"') {
+        current += next;
+        index += 1;
+      } else if (character === '"') {
+        state = 'normal';
+      }
+      continue;
+    }
+    if (state === 'lineComment') {
+      current += character;
+      if (character === '\n') state = 'normal';
+      continue;
+    }
+    if (state === 'blockComment') {
+      if (character === '/' && next === '*') {
+        current += '/*';
+        index += 1;
+        blockDepth += 1;
+      } else if (character === '*' && next === '/') {
+        current += '*/';
+        index += 1;
+        blockDepth -= 1;
+        if (blockDepth === 0) state = 'normal';
+      } else {
+        current += character;
+      }
+      continue;
+    }
+    if (state === 'dollar') {
+      if (sql.startsWith(dollarDelimiter, index)) {
+        current += dollarDelimiter;
+        index += dollarDelimiter.length - 1;
+        state = 'normal';
+      } else {
+        current += character;
+      }
+      continue;
+    }
+
+    if (character === '-' && next === '-') {
+      current += '--';
+      index += 1;
+      state = 'lineComment';
+    } else if (character === '/' && next === '*') {
+      current += '/*';
+      index += 1;
+      blockDepth = 1;
+      state = 'blockComment';
+    } else if (character === "'") {
+      const previous = sql[index - 1];
+      const beforePrevious = sql[index - 2];
+      const isEscapeString = (previous === 'e' || previous === 'E')
+        && (beforePrevious === undefined || !/[a-z0-9_$]/i.test(beforePrevious));
+      current += character;
+      state = isEscapeString ? 'escapeSingle' : 'single';
+    } else if (character === '"') {
+      current += character;
+      state = 'double';
+    } else if (character === '$') {
+      const delimiter = sql.slice(index).match(/^\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$/)?.[0];
+      if (delimiter) {
+        current += delimiter;
+        index += delimiter.length - 1;
+        dollarDelimiter = delimiter;
+        state = 'dollar';
+      } else {
+        current += character;
+      }
+    } else if (character === ';') {
+      if (current.trim()) statements.push(current.trim());
+      current = '';
+    } else {
+      current += character;
+    }
+  }
+
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
+
+async function runMigrations() {
+  const client = await pool.connect();
+  let lockAcquired = false;
+  try {
+    // A schema rewrite or another instance's migration can legitimately take longer
+    // than the application's normal 30-second statement timeout.
+    await client.query('SET statement_timeout = 0');
+    // Serialize boot-time migrations across all Render instances sharing this database.
+    await client.query('SELECT pg_advisory_lock($1, $2)', [MIGRATION_LOCK_KEY, MIGRATION_LOCK_SCOPE]);
+    lockAcquired = true;
+
+    await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+
+    const migrations = fs.readdirSync(migrationDirectory)
+      .filter(file => /^\d+_[a-z0-9_-]+\.sql$/i.test(file))
+      .map(file => ({ file, version: Number(file.split('_', 1)[0]) }))
+      .sort((left, right) => left.version - right.version || left.file.localeCompare(right.file));
+
+    for (let index = 0; index < migrations.length; index += 1) {
+      const { file, version } = migrations[index];
+      if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647) {
+        throw new Error(`Invalid migration version in filename ${file}.`);
+      }
+      if (index > 0 && migrations[index - 1].version === version) {
+        throw new Error(`Duplicate PostgreSQL migration version ${version}.`);
+      }
+
+      const existing = await client.query('SELECT version FROM schema_migrations WHERE version = $1', [version]);
+      if (existing.rowCount) continue;
+
+      const migrationSql = fs.readFileSync(path.join(migrationDirectory, file), 'utf8');
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL statement_timeout = 0');
+        const statements = splitSqlStatements(migrationSql);
+        for (const statement of statements) await client.query(statement);
+        await client.query('INSERT INTO schema_migrations (version, name) VALUES ($1, $2)', [version, file]);
+        await client.query('COMMIT');
+        console.log(`Applied PostgreSQL migration ${file}`);
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw new Error(`Database migration ${file} failed: ${error.message}`);
+      }
+    }
+  } finally {
+    if (lockAcquired) {
+      await client.query('SELECT pg_advisory_unlock($1, $2)', [MIGRATION_LOCK_KEY, MIGRATION_LOCK_SCOPE]).catch(() => {});
+    }
+    await client.query('RESET statement_timeout').catch(() => {});
+    client.release();
   }
 }
 
@@ -206,6 +367,15 @@ async function transaction(callback) {
 }
 
 const databaseReady = (async () => {
+  if (testDb) {
+    // Mirror the Supabase Data API roles so migration hardening is tested locally.
+    await pool.query('CREATE ROLE anon NOLOGIN');
+    await pool.query('CREATE ROLE authenticated NOLOGIN');
+    await pool.query('CREATE ROLE service_role NOLOGIN');
+    // Simulate older Supabase projects that auto-grant public schema objects to Data API roles.
+    await pool.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role');
+    await pool.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role');
+  }
   await runMigrations();
   if (shouldSeedDemoData()) await seedDemoData();
 })();
@@ -217,5 +387,6 @@ module.exports = {
   runMigrations,
   seedDemoData,
   transaction,
-  shouldSeedDemoData
+  shouldSeedDemoData,
+  normalizeDatabaseUrl
 };
